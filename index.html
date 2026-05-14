@@ -704,6 +704,7 @@
         <div class="toolbar">
             <button id="multiSelectBtn" onclick="toggleMultiSelect()">Multi-Select</button>
             <button onclick="exportData()">Export</button>
+            <button onclick="importData()">Import</button>
             <button onclick="clearPeriod()">Clear</button>
             <button onclick="logout()" style="color:var(--text-muted);border-color:var(--text-muted)">Lock</button>
         </div>
@@ -1440,6 +1441,49 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a'); a.href = url; a.download = `planner-export-${formatDate(new Date())}.json`; a.click();
             URL.revokeObjectURL(url);
+        }
+
+        function importData() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.json';
+            input.onchange = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    try {
+                        const data = JSON.parse(ev.target.result);
+                        if (data.events) {
+                            // Merge imported events with existing
+                            Object.keys(data.events).forEach(date => {
+                                if (!events[date]) events[date] = [];
+                                data.events[date].forEach(importedEv => {
+                                    // Avoid duplicates by ID
+                                    if (!events[date].find(e => e.id === importedEv.id)) {
+                                        events[date].push(importedEv);
+                                    }
+                                });
+                            });
+                        }
+                        if (data.dayNotes) {
+                            Object.keys(data.dayNotes).forEach(date => {
+                                if (!dayNotes[date]) dayNotes[date] = data.dayNotes[date];
+                                else if (!dayNotes[date].includes(data.dayNotes[date])) {
+                                    dayNotes[date] += '\n' + data.dayNotes[date];
+                                }
+                            });
+                        }
+                        saveData();
+                        render();
+                        alert('Import successful! ' + (data.exportDate ? 'Data from: ' + new Date(data.exportDate).toLocaleDateString() : ''));
+                    } catch(err) {
+                        alert('Invalid file. Please select a planner export JSON file.');
+                    }
+                };
+                reader.readAsText(file);
+            };
+            input.click();
         }
 
         function clearPeriod() {
