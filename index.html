@@ -116,7 +116,47 @@
             width: auto;
             margin: 0;
         }
+
+        /* Sync indicator */
+        .sync-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.72rem;
+            color: var(--text-muted);
+            padding: 4px 10px;
+            border-radius: 12px;
+            background: var(--surface);
+            border: 1px solid var(--border);
         }
+        .sync-status.syncing { color: var(--tentative); border-color: var(--tentative); }
+        .sync-status.synced { color: var(--free); border-color: var(--free); }
+        .sync-status.error { color: var(--busy); border-color: var(--busy); }
+        .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+        /* Setup modal */
+        .setup-overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.7);
+            display: flex; align-items: center; justify-content: center; z-index: 10000;
+        }
+        .setup-overlay.hidden { display: none; }
+        .setup-box {
+            background: var(--surface); border: 1px solid var(--border);
+            border-radius: 12px; padding: 28px; max-width: 440px; width: 90%;
+            box-shadow: var(--shadow);
+        }
+        .setup-box h3 { color: var(--accent); margin-bottom: 12px; font-size: 1.1rem; }
+        .setup-box p { color: var(--text-muted); font-size: 0.82rem; margin-bottom: 16px; line-height: 1.5; }
+        .setup-box input {
+            width: 100%; padding: 10px 14px; background: var(--bg);
+            border: 1px solid var(--border); border-radius: var(--radius);
+            color: var(--text); font-size: 0.9rem; margin-bottom: 14px; font-family: monospace;
+        }
+        .setup-box input:focus { outline: none; border-color: var(--accent); }
+        .setup-box .setup-actions { display: flex; gap: 10px; justify-content: flex-end; }
+        .setup-box button { padding: 9px 18px; border-radius: var(--radius); cursor: pointer; font-size: 0.85rem; border: 1px solid var(--border); }
+        .setup-box .btn-primary { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+        .setup-box .btn-secondary { background: var(--bg); color: var(--text-muted); }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -705,7 +745,11 @@
             <button id="multiSelectBtn" onclick="toggleMultiSelect()">Multi-Select</button>
             <button onclick="exportData()">Export</button>
             <button onclick="importData()">Import</button>
+            <button onclick="syncNow()">Sync</button>
             <button onclick="clearPeriod()">Clear</button>
+            <span class="sync-status" id="syncStatus"><span class="sync-dot"></span><span id="syncText">Not signed in</span></span>
+            <button onclick="handleAuth()" id="authBtn" style="color:var(--text-muted);border-color:var(--text-muted);font-size:0.75rem">Sign In</button>
+            <button onclick="openFirebaseSetup()" style="color:var(--text-muted);border-color:var(--text-muted);font-size:0.75rem" title="Firebase Config">&#9881;</button>
             <button onclick="logout()" style="color:var(--text-muted);border-color:var(--text-muted)">Lock</button>
         </div>
     </div>
@@ -786,6 +830,22 @@
         <span class="count" id="selectCount">0 selected</span>
         <button onclick="addEventToSelected()" class="primary">+ Add Entry</button>
         <button onclick="cancelMultiSelect()">Cancel</button>
+    </div>
+
+    <!-- Firebase Setup Modal (shown only if config missing) -->
+    <div class="setup-overlay hidden" id="firebaseSetup">
+        <div class="setup-box">
+            <h3>Cloud Sync Setup (one-time)</h3>
+            <p>To enable sync across devices, enter your Firebase project config.<br>
+            See instructions below the form for how to get these values (5 min).</p>
+            <input type="text" id="fbApiKey" placeholder="API Key">
+            <input type="text" id="fbAuthDomain" placeholder="Auth Domain (e.g. my-planner.firebaseapp.com)">
+            <input type="text" id="fbProjectId" placeholder="Project ID (e.g. my-planner)">
+            <div class="setup-actions">
+                <button class="btn-secondary" onclick="closeFirebaseSetup()">Cancel</button>
+                <button class="btn-primary" onclick="saveFirebaseConfig()">Save & Connect</button>
+            </div>
+        </div>
     </div>
 
     </div><!-- /appContainer -->
@@ -1433,6 +1493,8 @@
         function saveData() {
             localStorage.setItem('weekplanner_events', JSON.stringify(events));
             localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
+            // Auto-sync to cloud if configured
+            debouncedSync();
         }
 
         function exportData() {
@@ -1486,6 +1548,215 @@
             input.click();
         }
 
+        // ===== CLOUD SYNC (Firebase) =====
+        const FB_CONFIG_KEY = 'planner_firebase_config';
+        let syncTimer = null;
+        let firebaseApp = null;
+        let firebaseAuth = null;
+        let firebaseDb = null;
+        let currentUser = null;
+        let unsubscribeSnapshot = null;
+
+        function getFirebaseConfig() {
+            const stored = localStorage.getItem(FB_CONFIG_KEY);
+            if (!stored) return null;
+            try { return JSON.parse(stored); } catch(e) { return null; }
+        }
+
+        function isFirebaseConfigured() { return !!getFirebaseConfig(); }
+
+        function updateSyncStatus(state, text) {
+            const el = document.getElementById('syncStatus');
+            const textEl = document.getElementById('syncText');
+            if (!el || !textEl) return;
+            el.className = 'sync-status ' + state;
+            textEl.textContent = text;
+        }
+
+        function debouncedSync() {
+            if (!currentUser) return;
+            if (syncTimer) clearTimeout(syncTimer);
+            syncTimer = setTimeout(() => pushToCloud(), 1500);
+        }
+
+        async function pushToCloud() {
+            if (!currentUser || !firebaseDb) return;
+            updateSyncStatus('syncing', 'Saving...');
+            try {
+                const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+                await docRef.set({ events, dayNotes, lastSync: new Date().toISOString() });
+                updateSyncStatus('synced', 'Saved');
+            } catch(err) {
+                console.error('Sync push error:', err);
+                updateSyncStatus('error', 'Save failed');
+            }
+        }
+
+        async function pullFromCloud() {
+            if (!currentUser || !firebaseDb) return;
+            updateSyncStatus('syncing', 'Loading...');
+            try {
+                const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+                const doc = await docRef.get();
+                if (doc.exists) {
+                    const data = doc.data();
+                    if (data.events) events = data.events;
+                    if (data.dayNotes) dayNotes = data.dayNotes;
+                    localStorage.setItem('weekplanner_events', JSON.stringify(events));
+                    localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
+                    render();
+                }
+                updateSyncStatus('synced', 'Synced');
+            } catch(err) {
+                console.error('Sync pull error:', err);
+                updateSyncStatus('error', 'Sync failed');
+            }
+        }
+
+        function startRealtimeSync() {
+            if (!currentUser || !firebaseDb) return;
+            // Listen for changes from other devices
+            const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+            unsubscribeSnapshot = docRef.onSnapshot((doc) => {
+                if (doc.exists) {
+                    const data = doc.data();
+                    if (data.events) events = data.events;
+                    if (data.dayNotes) dayNotes = data.dayNotes;
+                    localStorage.setItem('weekplanner_events', JSON.stringify(events));
+                    localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
+                    render();
+                    updateSyncStatus('synced', 'Live');
+                }
+            }, (err) => {
+                console.error('Realtime sync error:', err);
+                updateSyncStatus('error', 'Connection lost');
+            });
+        }
+
+        async function syncNow() {
+            if (!currentUser) { handleAuth(); return; }
+            await pullFromCloud();
+        }
+
+        async function handleAuth() {
+            if (!isFirebaseConfigured()) { openFirebaseSetup(); return; }
+            if (!firebaseApp) await initFirebase();
+
+            if (currentUser) {
+                // Sign out
+                await firebase.auth(firebaseApp).signOut();
+                currentUser = null;
+                if (unsubscribeSnapshot) { unsubscribeSnapshot(); unsubscribeSnapshot = null; }
+                document.getElementById('authBtn').textContent = 'Sign In';
+                updateSyncStatus('', 'Signed out');
+                return;
+            }
+
+            // Sign in with Google
+            try {
+                const provider = new firebase.auth.GoogleAuthProvider();
+                const result = await firebase.auth(firebaseApp).signInWithPopup(provider);
+                currentUser = result.user;
+                document.getElementById('authBtn').textContent = 'Sign Out';
+                updateSyncStatus('syncing', 'Syncing...');
+                await pullFromCloud();
+                startRealtimeSync();
+            } catch(err) {
+                console.error('Auth error:', err);
+                if (err.code !== 'auth/popup-closed-by-user') {
+                    alert('Sign in failed: ' + err.message);
+                }
+            }
+        }
+
+        async function initFirebase() {
+            const config = getFirebaseConfig();
+            if (!config) return;
+
+            // Load Firebase SDKs dynamically
+            if (!window.firebase) {
+                await loadScript('https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js');
+                await loadScript('https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js');
+                await loadScript('https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js');
+            }
+
+            firebaseApp = firebase.initializeApp(config);
+            firebaseAuth = firebase.auth(firebaseApp);
+            firebaseDb = firebase.firestore(firebaseApp);
+
+            // Check for existing session
+            firebaseAuth.onAuthStateChanged((user) => {
+                if (user) {
+                    currentUser = user;
+                    document.getElementById('authBtn').textContent = 'Sign Out';
+                    updateSyncStatus('syncing', 'Syncing...');
+                    pullFromCloud().then(() => startRealtimeSync());
+                } else {
+                    currentUser = null;
+                    document.getElementById('authBtn').textContent = 'Sign In';
+                    updateSyncStatus('', 'Not signed in');
+                }
+            });
+        }
+
+        function loadScript(src) {
+            return new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = src; s.onload = resolve; s.onerror = reject;
+                document.head.appendChild(s);
+            });
+        }
+
+        // Firebase setup UI
+        function openFirebaseSetup() {
+            // Pre-fill existing config if available
+            const existing = getFirebaseConfig();
+            if (existing) {
+                document.getElementById('fbApiKey').value = existing.apiKey || '';
+                document.getElementById('fbAuthDomain').value = existing.authDomain || '';
+                document.getElementById('fbProjectId').value = existing.projectId || '';
+            } else {
+                document.getElementById('fbApiKey').value = '';
+                document.getElementById('fbAuthDomain').value = '';
+                document.getElementById('fbProjectId').value = '';
+            }
+            document.getElementById('firebaseSetup').classList.remove('hidden');
+        }
+        function closeFirebaseSetup() {
+            document.getElementById('firebaseSetup').classList.add('hidden');
+        }
+
+        function saveFirebaseConfig() {
+            const apiKey = document.getElementById('fbApiKey').value.trim();
+            const authDomain = document.getElementById('fbAuthDomain').value.trim();
+            const projectId = document.getElementById('fbProjectId').value.trim();
+            if (!apiKey || !authDomain || !projectId) { alert('Please fill in all fields.'); return; }
+            const config = { apiKey, authDomain, projectId };
+            localStorage.setItem(FB_CONFIG_KEY, JSON.stringify(config));
+            closeFirebaseSetup();
+            // If Firebase was already initialized, sign out and reinitialize
+            if (firebaseApp) {
+                if (unsubscribeSnapshot) { unsubscribeSnapshot(); unsubscribeSnapshot = null; }
+                firebase.auth(firebaseApp).signOut().then(() => {
+                    firebaseApp.delete().then(() => {
+                        firebaseApp = null; firebaseAuth = null; firebaseDb = null; currentUser = null;
+                        document.getElementById('authBtn').textContent = 'Sign In';
+                        updateSyncStatus('', 'Config updated — Sign In again');
+                        initFirebase();
+                    });
+                });
+            } else {
+                initFirebase();
+            }
+        }
+
+        // On app load
+        function initSync() {
+            if (isFirebaseConfigured()) {
+                initFirebase();
+            }
+        }
+
         function clearPeriod() {
             if (!confirm('Clear all entries in the current view? Cannot be undone.')) return;
             let dates = [];
@@ -1528,6 +1799,7 @@
         // ===== INIT =====
         function initApp() {
             setView(currentView);
+            initSync();
         }
     </script>
 </body>
