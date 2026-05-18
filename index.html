@@ -1553,15 +1553,52 @@
             try {
                 const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
                 const doc = await docRef.get();
-                if (doc.exists) {
-                    const data = doc.data();
-                    if (data.events) events = data.events;
-                    if (data.dayNotes) dayNotes = data.dayNotes;
-                    localStorage.setItem('weekplanner_events', JSON.stringify(events));
-                    localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
-                    render();
+                const localHasData = (events && events.length > 0) || (dayNotes && Object.keys(dayNotes).length > 0);
+
+                if (!doc.exists || (!doc.data().events && !doc.data().dayNotes)) {
+                    // Server is empty — push local data up
+                    if (localHasData) {
+                        updateSyncStatus('syncing', 'Uploading local data...');
+                        await pushToCloud();
+                    } else {
+                        updateSyncStatus('synced', 'Synced (empty)');
+                    }
+                } else {
+                    const cloudData = doc.data();
+                    const cloudHasData = (cloudData.events && cloudData.events.length > 0) || (cloudData.dayNotes && Object.keys(cloudData.dayNotes).length > 0);
+
+                    if (localHasData && cloudHasData) {
+                        // Both have data — ask user what to do
+                        const localCount = (events ? events.length : 0);
+                        const cloudCount = (cloudData.events ? cloudData.events.length : 0);
+                        const choice = confirm(
+                            'Both local and cloud have data:\n\n' +
+                            '• Local: ' + localCount + ' events\n' +
+                            '• Cloud: ' + cloudCount + ' events\n\n' +
+                            'Click OK to use CLOUD data (overwrites local)\n' +
+                            'Click Cancel to keep LOCAL data (overwrites cloud)'
+                        );
+                        if (choice) {
+                            // Use cloud
+                            if (cloudData.events) events = cloudData.events;
+                            if (cloudData.dayNotes) dayNotes = cloudData.dayNotes;
+                            localStorage.setItem('weekplanner_events', JSON.stringify(events));
+                            localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
+                            render();
+                        } else {
+                            // Use local — push to cloud
+                            await pushToCloud();
+                        }
+                    } else {
+                        // Only cloud has data — use it
+                        if (cloudData.events) events = cloudData.events;
+                        if (cloudData.dayNotes) dayNotes = cloudData.dayNotes;
+                        localStorage.setItem('weekplanner_events', JSON.stringify(events));
+                        localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
+                        render();
+                    }
+                    updateSyncStatus('synced', 'Synced');
                 }
-                updateSyncStatus('synced', 'Synced');
             } catch(err) {
                 console.error('Sync pull error:', err);
                 updateSyncStatus('error', 'Sync failed');
@@ -1590,7 +1627,32 @@
 
         async function syncNow() {
             if (!currentUser) { handleAuth(); return; }
-            await pullFromCloud();
+            const choice = confirm(
+                'Sync options:\n\n' +
+                'OK = Download from cloud (pull)\n' +
+                'Cancel = Upload local to cloud (push)'
+            );
+            if (choice) {
+                // Force pull (skip conflict dialog for manual sync)
+                updateSyncStatus('syncing', 'Loading...');
+                try {
+                    const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+                    const doc = await docRef.get();
+                    if (doc.exists) {
+                        const data = doc.data();
+                        if (data.events) events = data.events;
+                        if (data.dayNotes) dayNotes = data.dayNotes;
+                        localStorage.setItem('weekplanner_events', JSON.stringify(events));
+                        localStorage.setItem('weekplanner_notes', JSON.stringify(dayNotes));
+                        render();
+                    }
+                    updateSyncStatus('synced', 'Synced');
+                } catch(err) {
+                    updateSyncStatus('error', 'Sync failed');
+                }
+            } else {
+                await pushToCloud();
+            }
         }
 
         async function handleAuth() {
