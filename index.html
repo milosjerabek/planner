@@ -1538,7 +1538,7 @@
             if (!currentUser || !firebaseDb) return;
             updateSyncStatus('syncing', 'Saving...');
             try {
-                const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+                const docRef = firebase.firestore(firebaseApp).collection('planners').doc('shared');
                 await docRef.set({ events, dayNotes, lastSync: new Date().toISOString() });
                 updateSyncStatus('synced', 'Saved');
             } catch(err) {
@@ -1551,7 +1551,7 @@
             if (!currentUser || !firebaseDb) return;
             updateSyncStatus('syncing', 'Loading...');
             try {
-                const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+                const docRef = firebase.firestore(firebaseApp).collection('planners').doc('shared');
                 const doc = await docRef.get();
                 const localHasData = (events && events.length > 0) || (dayNotes && Object.keys(dayNotes).length > 0);
 
@@ -1608,7 +1608,7 @@
         function startRealtimeSync() {
             if (!currentUser || !firebaseDb) return;
             // Listen for changes from other devices
-            const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+            const docRef = firebase.firestore(firebaseApp).collection('planners').doc('shared');
             unsubscribeSnapshot = docRef.onSnapshot((doc) => {
                 if (doc.exists) {
                     const data = doc.data();
@@ -1636,7 +1636,7 @@
                 // Force pull (skip conflict dialog for manual sync)
                 updateSyncStatus('syncing', 'Loading...');
                 try {
-                    const docRef = firebase.firestore(firebaseApp).collection('planners').doc(currentUser.uid);
+                    const docRef = firebase.firestore(firebaseApp).collection('planners').doc('shared');
                     const doc = await docRef.get();
                     if (doc.exists) {
                         const data = doc.data();
